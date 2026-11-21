@@ -184,7 +184,9 @@ export async function verifyAndSettleOrder(orderId: string) {
   }
 
   // Fetch updated driver
-  const driver = db.prepare('SELECT * FROM drivers WHERE id = ?').get(payment.driver_id);
+  const driver = db.prepare('SELECT * FROM drivers WHERE id = ?').get(payment.driver_id) as any;
+  const publicDriver = driver ? { ...driver } : driver;
+  if (publicDriver) delete publicDriver.internal_note;
 
   return {
     order_id: orderId,
@@ -192,7 +194,7 @@ export async function verifyAndSettleOrder(orderId: string) {
     is_paid: status === 'PAID',
     payment_type: payment.order_type,
     amount: payment.order_amount,
-    driver,
+    driver: publicDriver,
   };
 }
 

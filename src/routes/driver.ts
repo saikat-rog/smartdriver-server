@@ -6,6 +6,13 @@ import { createCashfreeOrder, verifyAndSettleOrder, verifyWebhookSignature } fro
 
 export const driverRouter = Router();
 
+function toPublicDriver(driver: any) {
+  if (!driver) return driver;
+  const publicDriver = { ...driver };
+  delete publicDriver.internal_note;
+  return publicDriver;
+}
+
 // ==========================================
 // 1. Step-by-Step Onboarding Save (Public)
 // ==========================================
@@ -16,6 +23,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
       phone,
       name,
       vehicle_category,
+      work_preference,
       step,
       fee_paid,
       fee_amount,
@@ -28,6 +36,13 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
     } = req.body;
 
     const cleanPhone = phone ? String(phone).trim().replace(/[^0-9]/g, '') : null;
+    const cleanWorkPreference = work_preference !== undefined && work_preference !== null
+      ? String(work_preference).trim().toLowerCase()
+      : null;
+    if (cleanWorkPreference && !['monthly', 'daily'].includes(cleanWorkPreference)) {
+      res.status(400).json({ success: false, message: 'Work preference must be monthly or daily.' });
+      return;
+    }
     let existing: any = null;
 
     // Check if phone matches an existing driver record
@@ -45,6 +60,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
       const updatedPhone = cleanPhone || existing.phone;
       const updatedName = name !== undefined && name !== null ? String(name).trim() : existing.name;
       const updatedVehicle = vehicle_category !== undefined && vehicle_category !== null ? String(vehicle_category).trim() : existing.vehicle_category;
+      const updatedWorkPreference = cleanWorkPreference || existing.work_preference;
       const updatedStep = step !== undefined ? Math.max(Number(step), existing.current_step || 1) : existing.current_step;
       
       const updatedFeePaid = fee_paid !== undefined ? (fee_paid ? 1 : 0) : existing.fee_paid;
@@ -73,6 +89,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
           phone = ?,
           name = ?,
           vehicle_category = ?,
+          work_preference = ?,
           current_step = ?,
           fee_paid = ?,
           fee_amount = ?,
@@ -93,6 +110,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
         updatedPhone,
         updatedName,
         updatedVehicle,
+        updatedWorkPreference,
         updatedStep,
         updatedFeePaid,
         updatedFeeAmount,
@@ -114,7 +132,16 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
         success: true,
         message: 'Step saved successfully.',
         driverId: existing.id,
-        driver: updatedDriver,
+        driver: toPublicDriver(updatedDriver),
+      });
+      return;
+    }
+
+    // Do not create partial customer records before a valid mobile number is submitted.
+    if (!cleanPhone || cleanPhone.length !== 10) {
+      res.status(400).json({
+        success: false,
+        message: 'A valid 10-digit mobile number is required to create an application.',
       });
       return;
     }
@@ -125,6 +152,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
         phone,
         name,
         vehicle_category,
+        work_preference,
         current_step,
         fee_paid,
         fee_amount,
@@ -138,7 +166,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
         documents_submitted_at,
         status
       ) VALUES (
-        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?
@@ -153,6 +181,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
       cleanPhone,
       name ? String(name).trim() : 'Applicant',
       vehicle_category ? String(vehicle_category).trim() : 'tata-ace',
+      cleanWorkPreference,
       step ? Number(step) : 1,
       feePaidVal,
       fee_amount ? Number(fee_amount) : 3000.0,
@@ -174,7 +203,7 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
       success: true,
       message: 'Step saved and profile created.',
       driverId: newId,
-      driver: newDriver,
+      driver: toPublicDriver(newDriver),
     });
   } catch (err: any) {
     console.error('Save step error:', err);
@@ -196,7 +225,7 @@ driverRouter.get('/status-by-phone', (req: Request, res: Response): void => {
     const cleanPhone = phone.trim().replace(/[^0-9]/g, '');
     const findDriver = db.prepare(`
       SELECT
-        id, phone, name, vehicle_category, status, current_step,
+        id, phone, name, vehicle_category, work_preference, status, current_step,
         fee_paid, fee_amount, fee_tx_id, fee_paid_at,
         subscription_paid, subscription_amount, subscription_tx_id, subscription_paid_at,
         documents_submitted, documents_submitted_at,
@@ -233,7 +262,7 @@ driverRouter.get('/by-id/:id', (req: Request, res: Response): void => {
     const driverId = Number(req.params.id);
     const findDriver = db.prepare(`
       SELECT
-        id, phone, name, vehicle_category, status, current_step,
+        id, phone, name, vehicle_category, work_preference, status, current_step,
         fee_paid, fee_amount, fee_tx_id, fee_paid_at,
         subscription_paid, subscription_amount, subscription_tx_id, subscription_paid_at,
         documents_submitted, documents_submitted_at,
@@ -283,7 +312,7 @@ driverRouter.post('/submit-documents', (req: Request, res: Response): void => {
         documents_submitted = 1,
         documents_submitted_at = datetime('now'),
         status = 'under_review',
-        current_step = 6,
+        current_step = 7,
         updated_at = datetime('now')
       WHERE id = ?
     `);
@@ -294,7 +323,7 @@ driverRouter.post('/submit-documents', (req: Request, res: Response): void => {
     res.json({
       success: true,
       message: 'Documents marked as submitted. Application is now under review.',
-      driver,
+      driver: toPublicDriver(driver),
     });
   } catch (err: any) {
     console.error('Submit documents error:', err);
@@ -468,7 +497,7 @@ driverRouter.get('/me', requireDriverAuth, (req: AuthenticatedRequest, res: Resp
 
     res.json({
       success: true,
-      driver,
+      driver: toPublicDriver(driver),
       documents: [],
     });
   } catch (err: any) {

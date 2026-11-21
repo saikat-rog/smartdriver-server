@@ -46,6 +46,7 @@ export function initDatabase() {
           gender TEXT,
           address TEXT,
           vehicle_category TEXT,
+          work_preference TEXT CHECK(work_preference IN ('monthly', 'daily')),
           vehicle_model TEXT,
           vehicle_number TEXT,
           dl_number TEXT,
@@ -69,6 +70,7 @@ export function initDatabase() {
           documents_submitted INTEGER DEFAULT 0,
           documents_submitted_at TEXT,
           admin_notes TEXT,
+          internal_note TEXT,
           created_at TEXT DEFAULT (datetime('now')),
           updated_at TEXT DEFAULT (datetime('now'))
         );
@@ -119,6 +121,12 @@ export function initDatabase() {
       if (!colNames.has('current_step')) {
         db.exec('ALTER TABLE drivers ADD COLUMN current_step INTEGER DEFAULT 1;');
       }
+      if (!colNames.has('work_preference')) {
+        db.exec("ALTER TABLE drivers ADD COLUMN work_preference TEXT CHECK(work_preference IN ('monthly', 'daily'));");
+      }
+      if (!colNames.has('internal_note')) {
+        db.exec('ALTER TABLE drivers ADD COLUMN internal_note TEXT;');
+      }
     }
   } else {
     // Fresh table creation
@@ -134,6 +142,7 @@ export function initDatabase() {
         gender TEXT,
         address TEXT,
         vehicle_category TEXT,
+        work_preference TEXT CHECK(work_preference IN ('monthly', 'daily')),
         vehicle_model TEXT,
         vehicle_number TEXT,
         dl_number TEXT,
@@ -157,6 +166,7 @@ export function initDatabase() {
         documents_submitted INTEGER DEFAULT 0,
         documents_submitted_at TEXT,
         admin_notes TEXT,
+        internal_note TEXT,
         created_at TEXT DEFAULT (datetime('now')),
         updated_at TEXT DEFAULT (datetime('now'))
       );

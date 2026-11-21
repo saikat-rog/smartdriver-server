@@ -57,19 +57,19 @@ adminRouter.use(requireAdminAuth);
 // Admin Dashboard Summary Stats
 adminRouter.get('/stats', (_req: AuthenticatedRequest, res: Response): void => {
   try {
-    const totalStmt = db.prepare('SELECT COUNT(*) as count FROM drivers');
+    const totalStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE phone IS NOT NULL AND length(phone) = 10");
     const total = (totalStmt.get() as any).count;
 
-    const pendingStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE status IN ('submitted', 'under_review')");
+    const pendingStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE phone IS NOT NULL AND length(phone) = 10 AND status IN ('submitted', 'under_review')");
     const pending = (pendingStmt.get() as any).count;
 
-    const approvedStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE status = 'approved'");
+    const approvedStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE phone IS NOT NULL AND length(phone) = 10 AND status = 'approved'");
     const approved = (approvedStmt.get() as any).count;
 
-    const rejectedStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE status = 'rejected'");
+    const rejectedStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE phone IS NOT NULL AND length(phone) = 10 AND status = 'rejected'");
     const rejected = (rejectedStmt.get() as any).count;
 
-    const draftStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE status = 'draft'");
+    const draftStmt = db.prepare("SELECT COUNT(*) as count FROM drivers WHERE phone IS NOT NULL AND length(phone) = 10 AND status = 'draft'");
     const draft = (draftStmt.get() as any).count;
 
     const revStmt = db.prepare(`
@@ -79,6 +79,7 @@ adminRouter.get('/stats', (_req: AuthenticatedRequest, res: Response): void => {
         COUNT(CASE WHEN subscription_paid = 1 THEN 1 END) as subscription_paid_count,
         COUNT(CASE WHEN documents_submitted = 1 THEN 1 END) as docs_submitted_count
       FROM drivers
+      WHERE phone IS NOT NULL AND length(phone) = 10
     `);
     const revData = revStmt.get() as any;
 
@@ -113,13 +114,13 @@ adminRouter.get('/applications', (req: AuthenticatedRequest, res: Response): voi
 
     let query = `
       SELECT
-        id, phone, name, email, city, vehicle_category, current_step,
+        id, phone, name, email, city, vehicle_category, work_preference, current_step,
         status, fee_paid, fee_amount, fee_tx_id, fee_paid_at,
         subscription_paid, subscription_amount, subscription_tx_id, subscription_paid_at,
-        documents_submitted, documents_submitted_at, admin_notes,
+        documents_submitted, documents_submitted_at, admin_notes, internal_note,
         created_at, updated_at
       FROM drivers
-      WHERE 1=1
+      WHERE phone IS NOT NULL AND length(phone) = 10
     `;
     const params: any[] = [];
 
@@ -228,6 +229,39 @@ adminRouter.patch('/applications/:id/status', (req: AuthenticatedRequest, res: R
   } catch (err: any) {
     console.error('Admin update status error:', err);
     res.status(500).json({ success: false, message: 'Failed to update application status.' });
+  }
+});
+
+// Private operations note. This field is only exposed through authenticated admin routes.
+adminRouter.patch('/applications/:id/internal-note', (req: AuthenticatedRequest, res: Response): void => {
+  try {
+    const driverId = Number(req.params.id);
+    const internalNote = req.body.internal_note;
+
+    if (!Number.isInteger(driverId) || driverId < 1) {
+      res.status(400).json({ success: false, message: 'Invalid application ID.' });
+      return;
+    }
+    if (typeof internalNote !== 'string' || internalNote.length > 2000) {
+      res.status(400).json({ success: false, message: 'Internal note must be text up to 2,000 characters.' });
+      return;
+    }
+
+    const result = db.prepare(`
+      UPDATE drivers
+      SET internal_note = ?, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(internalNote.trim(), driverId);
+
+    if (result.changes === 0) {
+      res.status(404).json({ success: false, message: 'Application not found.' });
+      return;
+    }
+
+    res.json({ success: true, message: 'Private admin note saved.' });
+  } catch (err: any) {
+    console.error('Admin internal note error:', err);
+    res.status(500).json({ success: false, message: 'Failed to save private admin note.' });
   }
 });
 
