@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { db, getFeeSettings } from '../db.js';
 import { AuthenticatedRequest, requireDriverAuth } from '../middleware/auth.js';
 import { documentUpload } from '../middleware/upload.js';
-import { createCashfreeOrder, verifyAndSettleOrder, verifyWebhookSignature } from '../services/cashfree.js';
+import { createCashfreeOrder, getWalletBalance, verifyAndSettleOrder, verifyWebhookSignature, WALLET_AMOUNTS } from '../services/cashfree.js';
 
 export const driverRouter = Router();
 
@@ -350,22 +350,35 @@ driverRouter.get('/fee-settings', (_req: Request, res: Response): void => {
 });
 
 // Create a Cashfree Payment Order (Step 4 Registration Fee ₹3,000 or Step 5 Platform Subscription ₹2,000)
+driverRouter.get('/wallet-balance', (req: Request, res: Response): void => {
+  const phone = String(req.query.phone || '');
+  if (!/^\d{10}$/.test(phone)) {
+    res.status(400).json({ success: false, message: 'A valid mobile number is required.' });
+    return;
+  }
+  res.set('Cache-Control', 'no-store').json({ success: true, balance: getWalletBalance(phone) });
+});
+
 driverRouter.post('/create-order', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { driverId, phone, name, email, order_type, return_url } = req.body;
+    const { driverId, phone, name, email, order_type, return_url, amount } = req.body;
 
-    if (!order_type || (order_type !== 'registration_fee' && order_type !== 'subscription')) {
+    if (order_type !== 'registration_fee' && order_type !== 'subscription' && order_type !== 'wallet_recharge') {
       res.status(400).json({
         success: false,
-        message: 'Invalid order_type. Must be "registration_fee" or "subscription".',
+        message: 'Invalid payment type.',
       });
       return;
     }
 
     const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
+    if (order_type === 'wallet_recharge' && (!/^\d{10}$/.test(cleanPhone) || !WALLET_AMOUNTS.includes(amount))) {
+      res.status(400).json({ success: false, message: 'Choose a valid wallet recharge amount and mobile number.' });
+      return;
+    }
 
     let driver: any = null;
-    if (driverId) {
+    if (driverId && order_type !== 'wallet_recharge') {
       driver = db.prepare('SELECT * FROM drivers WHERE id = ?').get(Number(driverId));
     }
     if (!driver && cleanPhone) {
@@ -397,7 +410,8 @@ driverRouter.post('/create-order', async (req: Request, res: Response): Promise<
       name: driver.name || name,
       email: driver.email || email,
       orderType: order_type,
-      returnUrl: return_url,
+      returnUrl: order_type === 'wallet_recharge' ? undefined : return_url,
+      walletAmount: amount,
     });
 
     res.json({

@@ -18,7 +18,17 @@ export const cashfree = new Cashfree(
   secretKey
 );
 
-export type PaymentOrderType = 'registration_fee' | 'subscription';
+export type PaymentOrderType = 'registration_fee' | 'subscription' | 'wallet_recharge';
+export const WALLET_AMOUNTS = [5000, 8000, 12000];
+
+export function getWalletBalance(phone: string): number {
+  const wallet = db.prepare(`
+    SELECT COALESCE(SUM(payments.order_amount), 0) AS balance
+    FROM payments JOIN drivers ON drivers.id = payments.driver_id
+    WHERE drivers.phone = ? AND payments.order_type = 'wallet_recharge' AND payments.order_status = 'PAID'
+  `).get(phone) as { balance: number };
+  return wallet.balance;
+}
 
 export interface CreateOrderParams {
   driverId: number;
@@ -27,6 +37,7 @@ export interface CreateOrderParams {
   email?: string;
   orderType: PaymentOrderType;
   returnUrl?: string;
+  walletAmount?: number;
 }
 
 export async function createCashfreeOrder(params: CreateOrderParams) {
@@ -38,8 +49,14 @@ export async function createCashfreeOrder(params: CreateOrderParams) {
 
   // Dynamic fee configuration from database (managed via Admin Panel)
   const feeSettings = getFeeSettings();
-  const orderAmount = orderType === 'registration_fee' ? feeSettings.registration_fee : feeSettings.subscription_fee;
-  const prefix = orderType === 'registration_fee' ? 'FEE' : 'SUB';
+  let orderAmount = orderType === 'registration_fee' ? feeSettings.registration_fee : feeSettings.subscription_fee;
+  let prefix = orderType === 'registration_fee' ? 'FEE' : 'SUB';
+  if (orderType === 'wallet_recharge') {
+    const amount = params.walletAmount;
+    if (amount === undefined || !WALLET_AMOUNTS.includes(amount)) throw new Error('Invalid wallet recharge amount.');
+    orderAmount = amount;
+    prefix = 'WAL';
+  }
   const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
 
   if (cleanPhone.length !== 10) {
@@ -65,7 +82,7 @@ export async function createCashfreeOrder(params: CreateOrderParams) {
     },
     order_note: orderType === 'registration_fee'
       ? 'Smart Driver Partner One-Time Registration & Verification Fee'
-      : 'Smart Driver Platform Subscription Fee',
+      : orderType === 'wallet_recharge' ? 'Smart Driver Wallet Recharge' : 'Smart Driver Platform Subscription Fee',
   };
 
   const response = await cashfree.PGCreateOrder(request);
@@ -113,6 +130,10 @@ export async function verifyAndSettleOrder(orderId: string) {
   const orderResponse = await cashfree.PGFetchOrder(orderId);
   const orderData = orderResponse.data;
   const status = orderData.order_status; // PAID, ACTIVE, EXPIRED, TERMINATED
+  if (payment.order_type === 'wallet_recharge' && status === 'PAID'
+      && (Number(orderData.order_amount) !== payment.order_amount || orderData.order_currency !== 'INR')) {
+    throw new Error('Cashfree wallet payment amount or currency mismatch.');
+  }
 
   let cfPaymentId: string | null = null;
   let paymentMethod: string | null = null;
@@ -179,7 +200,7 @@ export async function verifyAndSettleOrder(orderId: string) {
       UPDATE payments
       SET order_status = ?,
           updated_at = datetime('now')
-      WHERE order_id = ?
+      WHERE order_id = ? AND order_status <> 'PAID'
     `).run(status, orderId);
   }
 
