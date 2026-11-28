@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
-import { initDatabase } from './db.js';
+import { getHomepageVideoUrl, initDatabase } from './db.js';
 import { authRouter } from './routes/auth.js';
 import { driverRouter } from './routes/driver.js';
 import { adminRouter } from './routes/admin.js';
@@ -38,6 +38,11 @@ app.get('/api/health', (_req, res) => {
     service: 'Smart Driver Backend API',
     timestamp: new Date().toISOString(),
   });
+});
+
+// Public content settings used by the homepage.
+app.get('/api/settings/video', (_req, res) => {
+  res.json({ success: true, video_url: getHomepageVideoUrl() });
 });
 
 // Mount Routes with standard rate limiting to avoid database spam

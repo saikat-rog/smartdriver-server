@@ -240,6 +240,11 @@ export function initDatabase() {
     db.prepare('INSERT INTO system_settings (key, value) VALUES (?, ?)').run('subscription_fee', '2000');
   }
 
+  const videoUrlCheck = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('homepage_video_url');
+  if (!videoUrlCheck) {
+    db.prepare('INSERT INTO system_settings (key, value) VALUES (?, ?)').run('homepage_video_url', '');
+  }
+
   // Sync admin credentials from .env
   const adminUsername = (process.env.ADMIN_USERNAME || 'admin').trim();
   const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@SmartDriver2026';
@@ -288,4 +293,18 @@ export function updateFeeSettings(registrationFee: number, subscriptionFee: numb
   updateStmt.run('registration_fee', String(registrationFee));
   updateStmt.run('subscription_fee', String(subscriptionFee));
   return getFeeSettings();
+}
+
+export function getHomepageVideoUrl(): string {
+  const setting = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('homepage_video_url') as { value?: string } | undefined;
+  return setting?.value || '';
+}
+
+export function updateHomepageVideoUrl(videoUrl: string): string {
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+  `).run('homepage_video_url', videoUrl);
+  return getHomepageVideoUrl();
 }

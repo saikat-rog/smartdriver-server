@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { db, getFeeSettings, updateFeeSettings } from '../db.js';
+import { db, getFeeSettings, getHomepageVideoUrl, updateFeeSettings, updateHomepageVideoUrl } from '../db.js';
 import { AuthenticatedRequest, requireAdminAuth, JWT_SECRET } from '../middleware/auth.js';
 
 export const adminRouter = Router();
@@ -367,5 +367,43 @@ adminRouter.patch('/settings/fees', (req: AuthenticatedRequest, res: Response): 
   } catch (err: any) {
     console.error('Admin update fees error:', err);
     res.status(500).json({ success: false, message: 'Failed to update fee settings.' });
+  }
+});
+
+// Homepage video content setting
+adminRouter.get('/settings/video', (_req: AuthenticatedRequest, res: Response): void => {
+  res.json({ success: true, video_url: getHomepageVideoUrl() });
+});
+
+adminRouter.patch('/settings/video', (req: AuthenticatedRequest, res: Response): void => {
+  try {
+    const videoUrl = typeof req.body.video_url === 'string' ? req.body.video_url.trim() : '';
+    if (videoUrl.length > 2048) {
+      res.status(400).json({ success: false, message: 'Video link must be 2,048 characters or fewer.' });
+      return;
+    }
+    if (videoUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(videoUrl);
+      } catch {
+        res.status(400).json({ success: false, message: 'Please provide a valid video link.' });
+        return;
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol)) {
+        res.status(400).json({ success: false, message: 'Video link must use http or https.' });
+        return;
+      }
+    }
+
+    const savedUrl = updateHomepageVideoUrl(videoUrl);
+    res.json({
+      success: true,
+      video_url: savedUrl,
+      message: savedUrl ? 'Homepage video updated.' : 'Homepage video section hidden.',
+    });
+  } catch (err: any) {
+    console.error('Admin update video error:', err);
+    res.status(500).json({ success: false, message: 'Failed to update homepage video.' });
   }
 });
