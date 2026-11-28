@@ -300,11 +300,17 @@ export function getHomepageVideoUrl(): string {
   return setting?.value || '';
 }
 
-export function updateHomepageVideoUrl(videoUrl: string): string {
+export function getHomepageReelUrls(): string[] {
+  const setting = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('homepage_reel_urls') as { value: string } | undefined;
+  if (setting) return JSON.parse(setting.value);
+  const legacy = getHomepageVideoUrl();
+  return legacy ? [legacy] : [];
+}
+
+export function updateHomepageReelUrls(urls: string[]): void {
   db.prepare(`
     INSERT INTO system_settings (key, value, updated_at)
     VALUES (?, ?, datetime('now'))
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
-  `).run('homepage_video_url', videoUrl);
-  return getHomepageVideoUrl();
+  `).run('homepage_reel_urls', JSON.stringify(urls));
 }

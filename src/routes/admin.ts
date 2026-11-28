@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { db, getFeeSettings, getHomepageVideoUrl, updateFeeSettings, updateHomepageVideoUrl } from '../db.js';
+import { db, getFeeSettings, getHomepageReelUrls, updateFeeSettings, updateHomepageReelUrls } from '../db.js';
 import { AuthenticatedRequest, requireAdminAuth, JWT_SECRET } from '../middleware/auth.js';
 
 export const adminRouter = Router();
@@ -372,35 +372,33 @@ adminRouter.patch('/settings/fees', (req: AuthenticatedRequest, res: Response): 
 
 // Homepage video content setting
 adminRouter.get('/settings/video', (_req: AuthenticatedRequest, res: Response): void => {
-  res.json({ success: true, video_url: getHomepageVideoUrl() });
+  const video_urls = getHomepageReelUrls();
+  res.json({ success: true, video_urls, video_url: video_urls[0] ?? '' });
 });
 
 adminRouter.patch('/settings/video', (req: AuthenticatedRequest, res: Response): void => {
   try {
-    const videoUrl = typeof req.body.video_url === 'string' ? req.body.video_url.trim() : '';
-    if (videoUrl.length > 2048) {
-      res.status(400).json({ success: false, message: 'Video link must be 2,048 characters or fewer.' });
+    const links: unknown = req.body?.video_urls;
+    if (!Array.isArray(links) || links.some((link) => typeof link !== 'string')) {
+      res.status(400).json({ success: false, message: 'Provide a list of reel links.' });
       return;
     }
-    if (videoUrl) {
-      let parsed: URL;
+    const video_urls = [...new Set(links.map((link: string) => link.trim()).filter(Boolean))];
+    for (const [index, link] of video_urls.entries()) {
       try {
-        parsed = new URL(videoUrl);
+        const url = new URL(link);
+        if (link.length > 2048 || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
       } catch {
-        res.status(400).json({ success: false, message: 'Please provide a valid video link.' });
-        return;
-      }
-      if (!['http:', 'https:'].includes(parsed.protocol)) {
-        res.status(400).json({ success: false, message: 'Video link must use http or https.' });
+        res.status(400).json({ success: false, message: `Reel ${index + 1} needs a valid HTTP or HTTPS link up to 2,048 characters.` });
         return;
       }
     }
 
-    const savedUrl = updateHomepageVideoUrl(videoUrl);
+    updateHomepageReelUrls(video_urls);
     res.json({
       success: true,
-      video_url: savedUrl,
-      message: savedUrl ? 'Homepage video updated.' : 'Homepage video section hidden.',
+      video_urls,
+      video_url: video_urls[0] ?? '',
     });
   } catch (err: any) {
     console.error('Admin update video error:', err);

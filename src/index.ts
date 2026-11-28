@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
-import { getHomepageVideoUrl, initDatabase } from './db.js';
+import { getHomepageReelUrls, initDatabase } from './db.js';
 import { authRouter } from './routes/auth.js';
 import { driverRouter } from './routes/driver.js';
 import { adminRouter } from './routes/admin.js';
@@ -42,7 +42,8 @@ app.get('/api/health', (_req, res) => {
 
 // Public content settings used by the homepage.
 app.get('/api/settings/video', (_req, res) => {
-  res.json({ success: true, video_url: getHomepageVideoUrl() });
+  const video_urls = getHomepageReelUrls();
+  res.json({ success: true, video_urls, video_url: video_urls[0] ?? '' });
 });
 
 // Mount Routes with standard rate limiting to avoid database spam
