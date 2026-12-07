@@ -18,7 +18,11 @@ export const cashfree = new Cashfree(
   secretKey
 );
 
-export type PaymentOrderType = 'registration_fee' | 'subscription' | 'wallet_recharge';
+export type PaymentOrderType = 'registration_fee' | 'subscription' | 'wallet_recharge' | 'vehicle_down_payment';
+export const VEHICLE_DOWN_PAYMENT = 9_999;
+export const cashfreeCheckoutMode = isProduction ? 'production' : 'sandbox';
+export const cashfreeConfigured = Boolean(appId && secretKey);
+export const financeSandboxAvailable = envVar === 'SANDBOX' && !isProduction && Boolean(appId && secretKey);
 export const WALLET_AMOUNTS = [5000, 8000, 12000];
 
 export function getWalletBalance(phone: string): number {
@@ -38,6 +42,7 @@ export interface CreateOrderParams {
   orderType: PaymentOrderType;
   returnUrl?: string;
   walletAmount?: number;
+  financeRequestKey?: string;
 }
 
 export async function createCashfreeOrder(params: CreateOrderParams) {
@@ -57,6 +62,11 @@ export async function createCashfreeOrder(params: CreateOrderParams) {
     orderAmount = amount;
     prefix = 'WAL';
   }
+  if (orderType === 'vehicle_down_payment') {
+    if (!params.financeRequestKey) throw new Error('A vehicle purchase reference is required.');
+    orderAmount = VEHICLE_DOWN_PAYMENT;
+    prefix = 'VDP';
+  }
   const cleanPhone = String(phone).replace(/\D/g, '').slice(-10);
 
   if (cleanPhone.length !== 10) {
@@ -64,7 +74,8 @@ export async function createCashfreeOrder(params: CreateOrderParams) {
   }
 
   // Max 45 characters, alphanumeric + underscores
-  const orderId = `SD_${prefix}_${driverId}_${Date.now()}`;
+  const financeKey = orderType === 'vehicle_down_payment' ? params.financeRequestKey : undefined;
+  const orderId = financeKey ? `SD_VDP_${financeKey.replace(/-/g, '')}` : `SD_${prefix}_${driverId}_${Date.now()}`;
 
   const request = {
     order_id: orderId,
@@ -82,10 +93,12 @@ export async function createCashfreeOrder(params: CreateOrderParams) {
     },
     order_note: orderType === 'registration_fee'
       ? 'Smart Driver Partner One-Time Registration & Verification Fee'
-      : orderType === 'wallet_recharge' ? 'Smart Driver Wallet Recharge' : 'Smart Driver Platform Subscription Fee',
+      : orderType === 'wallet_recharge' ? 'Smart Driver Wallet Recharge'
+        : orderType === 'vehicle_down_payment' ? 'Smart Driver Vehicle Purchase Down Payment'
+          : 'Smart Driver Platform Subscription Fee',
   };
 
-  const response = await cashfree.PGCreateOrder(request);
+  const response = await cashfree.PGCreateOrder(request, undefined, financeKey, { timeout: 10_000 });
   const data = response.data;
 
   if (!data || !data.payment_session_id) {
@@ -99,6 +112,7 @@ export async function createCashfreeOrder(params: CreateOrderParams) {
       payment_session_id, order_status, created_at, updated_at
     )
     VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', datetime('now'), datetime('now'))
+    ON CONFLICT(order_id) DO NOTHING
   `);
 
   insertPayment.run(
@@ -126,13 +140,22 @@ export async function verifyAndSettleOrder(orderId: string) {
     throw new Error(`Order ${orderId} not found in database.`);
   }
 
+  if (payment.order_type === 'finance_processing' && !financeSandboxAvailable) {
+    throw new Error('Finance sandbox checkout is unavailable.');
+  }
+
+  if (payment.order_type === 'vehicle_down_payment') {
+    const deposit = db.prepare('SELECT checkout_mode FROM vehicle_purchase_deposits WHERE order_id = ?').get(orderId);
+    if (deposit?.checkout_mode !== cashfreeCheckoutMode) throw new Error('Vehicle down payment checkout mode mismatch.');
+  }
+
   // 2. Fetch authoritative order state directly from Cashfree API
-  const orderResponse = await cashfree.PGFetchOrder(orderId);
+  const orderResponse = await cashfree.PGFetchOrder(orderId, undefined, undefined, { timeout: 10_000 });
   const orderData = orderResponse.data;
   const status = orderData.order_status; // PAID, ACTIVE, EXPIRED, TERMINATED
-  if (payment.order_type === 'wallet_recharge' && status === 'PAID'
+  if (['wallet_recharge', 'finance_processing', 'vehicle_down_payment'].includes(payment.order_type) && status === 'PAID'
       && (Number(orderData.order_amount) !== payment.order_amount || orderData.order_currency !== 'INR')) {
-    throw new Error('Cashfree wallet payment amount or currency mismatch.');
+    throw new Error('Cashfree payment amount or currency mismatch.');
   }
 
   let cfPaymentId: string | null = null;
@@ -207,7 +230,10 @@ export async function verifyAndSettleOrder(orderId: string) {
   // Fetch updated driver
   const driver = db.prepare('SELECT * FROM drivers WHERE id = ?').get(payment.driver_id) as any;
   const publicDriver = driver ? { ...driver } : driver;
-  if (publicDriver) delete publicDriver.internal_note;
+  if (publicDriver) {
+    delete publicDriver.internal_note;
+    delete publicDriver.password_hash;
+  }
 
   return {
     order_id: orderId,

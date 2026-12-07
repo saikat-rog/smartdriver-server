@@ -1,13 +1,16 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
-export const JWT_SECRET = process.env.JWT_SECRET || 'smart_driver_super_secret_jwt_key_2026';
+const defaultJwtSecret = 'smart_driver_super_secret_jwt_key_2026';
+export const JWT_SECRET = process.env.JWT_SECRET || defaultJwtSecret;
+export const hasSecureJwtSecret = JWT_SECRET !== defaultJwtSecret && JWT_SECRET.length >= 32;
 
 export interface AuthDriverPayload {
   id: number;
   phone: string;
   name: string;
   role: 'driver';
+  pinVerified: boolean;
 }
 
 export interface AuthAdminPayload {
@@ -32,7 +35,7 @@ export function requireDriverAuth(req: AuthenticatedRequest, res: Response, next
   const token = authHeader.split(' ')[1];
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as AuthDriverPayload;
-    if (decoded.role !== 'driver') {
+    if (!hasSecureJwtSecret || decoded.role !== 'driver' || decoded.pinVerified !== true) {
       res.status(403).json({ success: false, message: 'Invalid token role.' });
       return;
     }

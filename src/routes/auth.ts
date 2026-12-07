@@ -1,8 +1,7 @@
 import { Router, Request, Response } from 'express';
-import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import { timingSafeEqual } from 'node:crypto';
+import { isDriverPin, readDriverPin, saveDriverPin, signDriverPinSession } from '../services/driverPin.js';
 import { db } from '../db.js';
-import { JWT_SECRET } from '../middleware/auth.js';
 import { driverRegistrationUpload } from '../middleware/upload.js';
 
 export const authRouter = Router();
@@ -41,10 +40,11 @@ authRouter.post('/register', (req: Request, res: Response): void => {
       return;
     }
 
+    let inTransaction = false;
     try {
       const {
         phone,
-        password,
+        pin,
         name,
         email,
         city,
@@ -66,10 +66,10 @@ authRouter.post('/register', (req: Request, res: Response): void => {
       } = req.body;
 
       // Essential validations
-      if (!phone || !password || !name || !city || !vehicle_category || !vehicle_number || !dl_number) {
+      if (!phone || !isDriverPin(pin) || !name || !city || !vehicle_category || !vehicle_number || !dl_number) {
         res.status(400).json({
           success: false,
-          message: 'Please fill all required fields: Name, Phone, Password, City, Vehicle Category, Vehicle Number, and Driving License Number.',
+          message: 'Please fill all required fields: Name, Phone, Six-digit PIN, City, Vehicle Category, Vehicle Number, and Driving License Number.',
         });
         return;
       }
@@ -77,11 +77,6 @@ authRouter.post('/register', (req: Request, res: Response): void => {
       const cleanPhone = phone.trim().replace(/[^0-9]/g, '');
       if (cleanPhone.length < 10) {
         res.status(400).json({ success: false, message: 'Please provide a valid 10-digit mobile number.' });
-        return;
-      }
-
-      if (password.length < 6) {
-        res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
         return;
       }
 
@@ -96,8 +91,8 @@ authRouter.post('/register', (req: Request, res: Response): void => {
         return;
       }
 
-      const salt = bcrypt.genSaltSync(10);
-      const passwordHash = bcrypt.hashSync(password, salt);
+      db.exec('BEGIN IMMEDIATE');
+      inTransaction = true;
 
       const feePaid = fee_tx_id && fee_tx_id.trim().length > 0 ? 1 : 0;
       const feePaidAt = feePaid ? new Date().toISOString() : null;
@@ -118,7 +113,7 @@ authRouter.post('/register', (req: Request, res: Response): void => {
 
       const result = insertDriver.run(
         cleanPhone,
-        passwordHash,
+        null,
         name.trim(),
         email ? email.trim() : null,
         city.trim(),
@@ -165,12 +160,10 @@ authRouter.post('/register', (req: Request, res: Response): void => {
         }
       }
 
-      // Generate JWT Token
-      const token = jwt.sign(
-        { id: driverId, phone: cleanPhone, name: name.trim(), role: 'driver' },
-        JWT_SECRET,
-        { expiresIn: '30d' }
-      );
+      saveDriverPin(driverId, pin);
+      const token = signDriverPinSession(driverId, cleanPhone, name.trim());
+      db.exec('COMMIT');
+      inTransaction = false;
 
       res.status(201).json({
         success: true,
@@ -188,66 +181,91 @@ authRouter.post('/register', (req: Request, res: Response): void => {
         },
       });
     } catch (err: any) {
+      if (inTransaction) db.exec('ROLLBACK');
       console.error('Registration error:', err);
       res.status(500).json({ success: false, message: 'Server error during registration. Please try again.' });
     }
   });
 });
 
-// Driver Login
-authRouter.post('/login', (req: Request, res: Response): void => {
+// PIN registration for the step-by-step driver application.
+authRouter.post('/register-pin', (req: Request, res: Response): void => {
+  const { phone, pin, name, vehicle_category, work_preference } = req.body;
+  if (typeof phone !== 'string' || !/^\d{10}$/.test(phone) || !isDriverPin(pin)
+    || typeof name !== 'string' || name.trim().length < 2
+    || typeof vehicle_category !== 'string' || !vehicle_category.trim()
+    || !['monthly', 'daily'].includes(work_preference)) {
+    res.status(400).json({ success: false, message: 'Enter valid application details and a six-digit PIN.' });
+    return;
+  }
+
   try {
-    const { phone, password } = req.body;
-    if (!phone || !password) {
-      res.status(400).json({ success: false, message: 'Please provide mobile number and password.' });
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (db.prepare('SELECT id FROM drivers WHERE phone = ?').get(phone)) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ success: false, message: 'This mobile number already has an application. Log in or contact support for help with your PIN.' });
+        return;
+      }
+
+      const result = db.prepare(`
+        INSERT INTO drivers (phone, name, vehicle_category, work_preference, current_step)
+        VALUES (?, ?, ?, ?, 4)
+      `).run(phone, name.trim(), vehicle_category.trim(), work_preference);
+      const id = Number(result.lastInsertRowid);
+      saveDriverPin(id, pin);
+      const token = signDriverPinSession(id, phone, name.trim());
+      db.exec('COMMIT');
+      res.set('Cache-Control', 'no-store').status(201).json({ success: true, token, driverId: id });
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch (error) {
+    console.error('PIN registration failed:', error);
+    res.status(500).json({ success: false, message: 'Could not create your account. Please try again.' });
+  }
+});
+
+authRouter.post('/login', (req: Request, res: Response): void => {
+  const { phone, pin } = req.body;
+  if (typeof phone !== 'string' || !/^\d{10}$/.test(phone) || !isDriverPin(pin)) {
+    res.status(400).json({ success: false, message: 'Enter your 10-digit mobile number and six-digit PIN.' });
+    return;
+  }
+
+  try {
+    const driver = db.prepare(`
+      SELECT d.id, d.name, d.status, d.documents_submitted, p.encrypted_pin, p.failed_attempts, p.retry_after
+      FROM drivers d JOIN driver_pins p ON p.driver_id = d.id WHERE d.phone = ?
+    `).get(phone) as {
+      id: number; name: string; status: string; documents_submitted: number;
+      encrypted_pin: Uint8Array; failed_attempts: number; retry_after: number;
+    } | undefined;
+    const now = Date.now();
+    if (driver && driver.failed_attempts >= 5 && driver.retry_after > now) {
+      res.status(429).json({ success: false, message: 'Too many PIN attempts. Try again in 15 minutes.' });
       return;
     }
 
-    const cleanPhone = phone.trim().replace(/[^0-9]/g, '');
-    const findDriver = db.prepare(`
-      SELECT id, phone, password_hash, name, city, vehicle_category, vehicle_number, status, fee_paid, fee_tx_id
-      FROM drivers WHERE phone = ?
-    `);
-
-    const driver = findDriver.get(cleanPhone) as any;
-    if (!driver) {
-      res.status(401).json({
-        success: false,
-        message: 'No driver application found with this phone number. Please register first.',
-      });
+    if (!driver || !timingSafeEqual(Buffer.from(pin), Buffer.from(readDriverPin(driver.id, driver.encrypted_pin)))) {
+      if (driver) {
+        const attempts = driver.retry_after > now ? driver.failed_attempts + 1 : 1;
+        db.prepare('UPDATE driver_pins SET failed_attempts = ?, retry_after = ? WHERE driver_id = ?')
+          .run(attempts, now + 15 * 60 * 1000, driver.id);
+      }
+      res.status(401).json({ success: false, message: 'Mobile number or PIN is incorrect. Contact support if you need help with your PIN.' });
       return;
     }
 
-    const isValidPassword = bcrypt.compareSync(password, driver.password_hash);
-    if (!isValidPassword) {
-      res.status(401).json({ success: false, message: 'Incorrect password. Please try again.' });
-      return;
-    }
-
-    const token = jwt.sign(
-      { id: driver.id, phone: driver.phone, name: driver.name, role: 'driver' },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
-
-    res.json({
-      success: true,
-      message: 'Login successful.',
-      token,
-      driver: {
-        id: driver.id,
-        name: driver.name,
-        phone: driver.phone,
-        city: driver.city,
-        vehicle_category: driver.vehicle_category,
-        vehicle_number: driver.vehicle_number,
-        status: driver.status,
-        fee_paid: driver.fee_paid,
-        fee_tx_id: driver.fee_tx_id,
-      },
+    const token = signDriverPinSession(driver.id, phone, driver.name);
+    db.prepare('UPDATE driver_pins SET failed_attempts = 0, retry_after = 0 WHERE driver_id = ?').run(driver.id);
+    res.set('Cache-Control', 'no-store').json({
+      success: true, token, driverId: driver.id,
+      needsDocuments: driver.status === 'draft' && !driver.documents_submitted,
     });
-  } catch (err: any) {
-    console.error('Login error:', err);
-    res.status(500).json({ success: false, message: 'Server error during login.' });
+  } catch (error) {
+    console.error('PIN login failed:', error);
+    res.status(500).json({ success: false, message: 'Could not sign in. Please try again.' });
   }
 });

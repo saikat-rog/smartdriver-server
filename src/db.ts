@@ -173,6 +173,69 @@ export function initDatabase() {
     `);
   }
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS driver_pins (
+      driver_id INTEGER PRIMARY KEY REFERENCES drivers(id) ON DELETE CASCADE,
+      encrypted_pin BLOB NOT NULL,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      retry_after INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS driver_pin_access_log (
+      id INTEGER PRIMARY KEY,
+      driver_id INTEGER NOT NULL,
+      admin_id INTEGER NOT NULL,
+      action TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS vehicle_finance_applications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      driver_id INTEGER NOT NULL REFERENCES drivers(id),
+      request_key TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      vehicle_name TEXT NOT NULL,
+      lender TEXT NOT NULL,
+      city TEXT NOT NULL,
+      state_code TEXT,
+      monthly_income INTEGER NOT NULL,
+      monthly_income_range TEXT,
+      loan_amount INTEGER NOT NULL,
+      tenure_months INTEGER NOT NULL,
+      order_id TEXT UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  const financeColumns = db.prepare('PRAGMA table_info(vehicle_finance_applications)').all();
+  if (!financeColumns.some((column) => column.name === 'monthly_income_range')) {
+    db.exec('ALTER TABLE vehicle_finance_applications ADD COLUMN monthly_income_range TEXT');
+  }
+  if (!financeColumns.some((column) => column.name === 'state_code')) {
+    db.exec('ALTER TABLE vehicle_finance_applications ADD COLUMN state_code TEXT');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS vehicle_finance_test_payments (
+      application_id INTEGER PRIMARY KEY REFERENCES vehicle_finance_applications(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL,
+      completed_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS vehicle_purchase_deposits (
+      application_id INTEGER PRIMARY KEY REFERENCES vehicle_finance_applications(id) ON DELETE CASCADE,
+      sale_price INTEGER,
+      quote_reference TEXT,
+      version INTEGER NOT NULL DEFAULT 0,
+      order_id TEXT UNIQUE,
+      checkout_mode TEXT CHECK(checkout_mode IN ('production', 'sandbox'))
+    );
+  `);
+
   // Driver Documents Table
   db.exec(`
     CREATE TABLE IF NOT EXISTS driver_documents (

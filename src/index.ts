@@ -5,6 +5,7 @@ import path from 'node:path';
 import { getHomepageReelUrls, initDatabase } from './db.js';
 import { authRouter } from './routes/auth.js';
 import { driverRouter } from './routes/driver.js';
+import { financeRouter } from './routes/finance.js';
 import { adminRouter } from './routes/admin.js';
 import { apiLimiter, authLimiter, driverLimiter } from './middleware/rateLimiter.js';
 
@@ -50,6 +51,7 @@ app.get('/api/settings/video', (_req, res) => {
 app.use('/api/auth', authLimiter, authRouter);
 app.use('/api/driver', driverLimiter, driverRouter);
 app.use('/api/admin', apiLimiter, adminRouter);
+app.use('/api/vehicle-finance', driverLimiter, financeRouter);
 
 // Global Error Handler
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

@@ -10,6 +10,7 @@ function toPublicDriver(driver: any) {
   if (!driver) return driver;
   const publicDriver = { ...driver };
   delete publicDriver.internal_note;
+  delete publicDriver.password_hash;
   return publicDriver;
 }
 
@@ -56,6 +57,10 @@ driverRouter.post('/save-step', (req: Request, res: Response): void => {
     }
 
     if (existing) {
+      if (db.prepare('SELECT 1 FROM driver_pins WHERE driver_id = ?').get(existing.id)) {
+        res.status(403).json({ success: false, message: 'This application is protected by a PIN.' });
+        return;
+      }
       // Update existing record
       const updatedPhone = cleanPhone || existing.phone;
       const updatedName = name !== undefined && name !== null ? String(name).trim() : existing.name;
@@ -290,21 +295,9 @@ driverRouter.get('/by-id/:id', (req: Request, res: Response): void => {
 // ==========================================
 // 4. Mark Documents Submitted (Illusion completion)
 // ==========================================
-driverRouter.post('/submit-documents', (req: Request, res: Response): void => {
+driverRouter.post('/submit-documents', requireDriverAuth, (req: AuthenticatedRequest, res: Response): void => {
   try {
-    const { driverId, phone } = req.body;
-    const cleanPhone = phone ? String(phone).trim().replace(/[^0-9]/g, '') : null;
-
-    let targetId = driverId ? Number(driverId) : null;
-    if (!targetId && cleanPhone) {
-      const existing = db.prepare('SELECT id FROM drivers WHERE phone = ?').get(cleanPhone) as any;
-      if (existing) targetId = existing.id;
-    }
-
-    if (!targetId) {
-      res.status(400).json({ success: false, message: 'Driver ID or phone is required.' });
-      return;
-    }
+    const targetId = req.driver!.id;
 
     const updateDocs = db.prepare(`
       UPDATE drivers
@@ -472,10 +465,6 @@ driverRouter.post('/cashfree-webhook', async (req: Request, res: Response): Prom
       return;
     }
 
-    // Acknowledge Cashfree immediately with 200 OK
-    res.status(200).send('OK');
-
-    // Process event asynchronously
     const payload = typeof req.body === 'object' ? req.body : JSON.parse(rawBody);
     const eventType = payload.type || payload.event;
     console.log(`🔔 Received Cashfree Webhook: ${eventType}`);
@@ -487,6 +476,7 @@ driverRouter.post('/cashfree-webhook', async (req: Request, res: Response): Prom
         console.log(`✅ Webhook verified & settled order ${orderId}`);
       }
     }
+    res.status(200).send('OK');
   } catch (err: any) {
     console.error('Error processing Cashfree webhook:', err);
     if (!res.headersSent) {

@@ -1,8 +1,10 @@
+import { randomInt } from 'node:crypto';
+import { readDriverPin, saveDriverPin } from '../services/driverPin.js';
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { db, getFeeSettings, getHomepageReelUrls, updateFeeSettings, updateHomepageReelUrls } from '../db.js';
-import { AuthenticatedRequest, requireAdminAuth, JWT_SECRET } from '../middleware/auth.js';
+import { AuthenticatedRequest, requireAdminAuth, hasSecureJwtSecret, JWT_SECRET } from '../middleware/auth.js';
 
 export const adminRouter = Router();
 
@@ -53,6 +55,25 @@ adminRouter.post('/login', (req: Request, res: Response): void => {
 
 // All routes below require Admin Auth
 adminRouter.use(requireAdminAuth);
+
+adminRouter.get('/loan-applications', (_req: AuthenticatedRequest, res: Response): void => {
+  const applications = db.prepare(`
+    WITH paid_bookings AS (
+      SELECT a.id, a.driver_id, a.name, a.phone, a.vehicle_name, a.lender, a.city, a.state_code, NULLIF(a.monthly_income, 0) AS monthly_income, a.monthly_income_range,
+             a.loan_amount, a.tenure_months, a.created_at, d.order_id, d.checkout_mode,
+             p.order_status AS payment_status, p.order_amount AS payment_amount, p.payment_time,
+             ROW_NUMBER() OVER (PARTITION BY a.driver_id ORDER BY a.id DESC) AS booking_rank
+      FROM vehicle_finance_applications a
+      JOIN vehicle_purchase_deposits d ON d.application_id = a.id
+      JOIN payments p ON p.order_id = d.order_id
+      WHERE p.order_type = 'vehicle_down_payment' AND p.order_status = 'PAID'
+    )
+    SELECT id, name, phone, vehicle_name, lender, city, state_code, monthly_income, monthly_income_range, loan_amount, tenure_months,
+           created_at, order_id, checkout_mode, payment_status, payment_amount, payment_time
+    FROM paid_bookings WHERE booking_rank = 1 ORDER BY id DESC
+  `).all();
+  res.set('Cache-Control', 'no-store').json({ success: true, applications });
+});
 
 // Admin Dashboard Summary Stats
 adminRouter.get('/stats', (_req: AuthenticatedRequest, res: Response): void => {
@@ -167,6 +188,48 @@ adminRouter.get('/applications', (req: AuthenticatedRequest, res: Response): voi
   } catch (err: any) {
     console.error('Admin list error:', err);
     res.status(500).json({ success: false, message: 'Failed to fetch applications.' });
+  }
+});
+
+// Reveal a PIN on demand, or issue the first PIN for an existing account.
+adminRouter.post('/applications/:id/pin', (req: AuthenticatedRequest, res: Response): void => {
+  res.set('Cache-Control', 'no-store');
+  if (!hasSecureJwtSecret
+    || !process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD === 'Admin@SmartDriver2026') {
+    res.status(503).json({ success: false, message: 'Configure secure admin credentials to manage driver PINs.' });
+    return;
+  }
+  const driverId = Number(req.params.id);
+  try {
+    const driver = db.prepare(`
+      SELECT p.encrypted_pin FROM drivers d LEFT JOIN driver_pins p ON p.driver_id = d.id WHERE d.id = ?
+    `).get(driverId) as { encrypted_pin: Uint8Array | null } | undefined;
+    if (!driver) {
+      res.status(404).json({ success: false, message: 'Driver not found.' });
+      return;
+    }
+    const issuing = !driver.encrypted_pin && req.body.issue === true;
+    if (!driver.encrypted_pin && !issuing) {
+      res.json({ success: true, needsPin: true });
+      return;
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const pin = driver.encrypted_pin
+        ? readDriverPin(driverId, driver.encrypted_pin)
+        : String(randomInt(0, 1000000)).padStart(6, '0');
+      if (issuing) saveDriverPin(driverId, pin);
+      db.prepare('INSERT INTO driver_pin_access_log (driver_id, admin_id, action) VALUES (?, ?, ?)')
+        .run(driverId, req.admin!.id, issuing ? 'issue' : 'reveal');
+      db.exec('COMMIT');
+      res.json({ success: true, pin });
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch (error) {
+    console.error('Admin PIN access failed:', error);
+    res.status(500).json({ success: false, message: 'Could not retrieve the driver PIN.' });
   }
 });
 
